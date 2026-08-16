@@ -8,6 +8,7 @@ builder.Services.AddRazorComponents();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<AppDatabase>();
 builder.Services.AddSingleton<SessionStore>();
+builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddScoped<CurrentUser>();
 
 var app = builder.Build();
@@ -29,15 +30,25 @@ app.MapRazorComponents<App>();
 
 // ── Inloggning ─────────────────────────────────────────────────────────────
 app.MapPost("/auth/login", (HttpContext http, AppDatabase db, SessionStore sessions,
+    LoginThrottle throttle,
     [Microsoft.AspNetCore.Mvc.FromForm] string username,
     [Microsoft.AspNetCore.Mvc.FromForm] string password) =>
 {
+    // För många misslyckade försök låser kontot en stund.
+    if (throttle.IsLocked(username))
+    {
+        return Results.Redirect("/login?error=1");
+    }
+
     var user = db.Login(username, password);
     if (user is null)
     {
+        throttle.RegisterFailure(username);
         // Samma väg tillbaka oavsett vad som gick fel.
         return Results.Redirect("/login?error=1");
     }
+
+    throttle.RegisterSuccess(username);
 
     var token = sessions.Create(user.Id);
     http.Response.Cookies.Append(CurrentUser.CookieName, token, new CookieOptions
