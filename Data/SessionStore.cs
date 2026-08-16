@@ -7,12 +7,16 @@ using System.Security.Cryptography;
 // pekar ut vilken användare sessionen tillhör.
 public class SessionStore
 {
-    private readonly ConcurrentDictionary<string, int> _sessions = new();
+    private static readonly TimeSpan Lifetime = TimeSpan.FromHours(1);
+
+    private readonly record struct Session(int UserId, DateTimeOffset ExpiresAt);
+
+    private readonly ConcurrentDictionary<string, Session> _sessions = new();
 
     public string Create(int userId)
     {
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        _sessions[token] = userId;
+        _sessions[token] = new Session(userId, DateTimeOffset.UtcNow.Add(Lifetime));
         return token;
     }
 
@@ -23,7 +27,18 @@ public class SessionStore
             return null;
         }
 
-        return _sessions.TryGetValue(token, out var userId) ? userId : null;
+        if (!_sessions.TryGetValue(token, out var session))
+        {
+            return null;
+        }
+
+        if (session.ExpiresAt <= DateTimeOffset.UtcNow)
+        {
+            _sessions.TryRemove(token, out _);
+            return null;
+        }
+
+        return session.UserId;
     }
 
     public void Invalidate(string? token)
