@@ -72,3 +72,56 @@ enda endpoint och redan svarade likadant vid alla fel, så det räckte att lägg
 till en räknare och en spärr. Jag övervägde att visa ett tydligt "kontot är
 låst"-meddelande, men valde bort det eftersom ett sådant meddelande i sig skulle
 avslöja att kontot existerar.
+
+## Uppföljning – kontolåsningen är en spärr angriparen kan styra
+
+Efter återkoppling på extrauppgiften har jag tänkt ett varv till på spärren.
+Ingen kod är ändrad här; det här är analysen och vad jag skulle byta till.
+
+Problemet är att `LoginThrottle` räknar och låser per användarnamn. Ett
+användarnamn är sällan hemligt – förnamn går att gissa, och `anna` står
+dessutom som testkonto på inloggningssidan – så fem POST:ar mot
+`/auth/login` med rätt användarnamn och
+skräplösenord låser ute den riktiga användaren i femton minuter utan att kosta
+angriparen något. Spärren blir därmed en överbelastningsattack i sig, det som
+beskrivs i CWE-645, och mot `admin` är den billigast av alla. Felet ligger inte
+i att spärra utan i vad spärren nycklas på: den partitionerar på något offret
+äger men angriparen kontrollerar. Rätt nyckel är i stället något som kostar
+angriparen något, alltså kombinationen av användarnamn och avsändarens
+IP-adress. Då låser den som spammar Annas konto bara ut sig själv, medan Anna
+som kommer från sin egen adress fortfarande har noll misslyckade försök. Utöver
+det skulle jag byta hård låsning mot en växande fördröjning – en sekund, två,
+fyra, åtta – eftersom en angripare som behöver tusentals gissningar dör av det
+medan en användare som slår fel tredje gången knappt märker det, och då finns
+det ingen spärr kvar att ge bort. Eftersom en nyckel per användarnamn och IP
+inte stoppar password spraying, alltså ett lösenord mot många konton utan att
+något konto får fem fel, kompletterar jag med ett tak för totala misslyckanden
+per IP-adress. Bytet är dock en avvägning och ingen ren vinst: en angripare med
+många adresser får fem nya försök per adress, så användarnamn + IP är svagare
+mot ett spritt angrepp än dagens nyckel är. Det är därför fördröjningen är
+viktigare än nyckeln, och det är också gränsen för vad en räknare kan göra –
+mot ett angrepp spritt över tusen adresser är det MFA och kontroll mot kända
+läckta lösenord som gäller, inte throttling.
+
+En detalj till i nuvarande kod: `RegisterFailure` lägger in en post för varje
+användarnamn som prövas, även påhittade, och posten tas bara bort vid lyckad
+inloggning. Ordboken växer alltså obegränsat om någon skickar slumpmässiga
+namn, vilket är en egen liten överbelastningsväg.
+
+Att avgöra avsändarens IP är i sig en fallgrop: bakom en proxy är
+`HttpContext.Connection.RemoteIpAddress` proxyns adress, och `X-Forwarded-For`
+får klienten sätta själv, så headern får bara läsas via `ForwardedHeaders` med
+konfigurerade `KnownProxies` – annars byter jag en överbelastning mot en trivial
+förbikoppling. Lösenorden ligger dessutom i klartext i databasen och jämförs
+rakt av. Det är ett större problem än spärren, men ett annat problem: PBKDF2
+eller Argon2 skyddar framför allt mot att en läckt `minprofil.db` blir en
+färdig lösenordslista. Mot gissningar direkt mot inloggningen hjälper en
+långsam hash mindre än man först tror, eftersom de hundra millisekunderna
+kostar min server och inte angriparen – varje försök blir tvärtom en liten
+belastningsattack. Jag övervägde CAPTCHA efter ett antal
+misslyckade försök, men valde bort det eftersom det drar in en tredjepartstjänst
+i en övningsapp och löser mindre än en långsam hash gör. Det som redan är rätt i
+nuvarande lösning är att låst konto och fel lösenord båda svarar med samma
+omdirigering till `/login?error=1`, så spärren avslöjar aldrig att kontot
+existerar – hade den gjort det vore den både en överbelastningsspak och en user
+enumeration på samma gång.
